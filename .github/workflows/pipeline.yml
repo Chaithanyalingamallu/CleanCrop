@@ -3,14 +3,14 @@
 # Salesforce Delta Deployment Pipeline
 #
 # FLOW:
-# 1. Developer creates PR  -> Salesforce validation runs
-# 2. Validation passes     -> Reviewer approves PR manually
-# 3. PR merged             -> Actual deployment runs automatically
+# 1. PR created/updated -> Validate Salesforce changes
+# 2. Validation passes  -> Reviewer approves PR manually
+# 3. PR merged         -> Deploy changes automatically
 #
-# BRANCH -> ORG MAPPING:
+# BRANCH -> SALESFORCE ORG:
 # develop -> DEV Sandbox    (NoTestRun)
 # sit     -> SIT Sandbox    (RunLocalTests)
-# uat     -> UAT Sandbox    (RunLocalTests)
+# uit     -> UAT Sandbox    (RunLocalTests)
 # main    -> PRODUCTION     (RunAllTestsInOrg)
 #
 # GITHUB SECRETS:
@@ -27,7 +27,7 @@ on:
     branches:
       - develop
       - sit
-      - uat
+      - uit
       - main
 
   pull_request:
@@ -38,29 +38,24 @@ on:
     branches:
       - develop
       - sit
-      - uat
+      - uit
       - main
 
-# Minimum GitHub permissions
 permissions:
   contents: read
 
-# Prevent simultaneous deployments to the same environment
 concurrency:
   group: salesforce-${{ github.event_name == 'pull_request' && github.base_ref || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
-
   deploy:
     name: Salesforce CI/CD
     runs-on: ubuntu-latest
 
     steps:
 
-      # ------------------------------------------------
       # STEP 1: Checkout Full Git History
-      # ------------------------------------------------
 
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -68,30 +63,23 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
-      # ------------------------------------------------
       # STEP 2: Install Salesforce CLI
-      # ------------------------------------------------
 
       - name: Install Salesforce CLI
         run: |
           npm install --global @salesforce/cli
           sf --version
 
-      # ------------------------------------------------
-      # STEP 3: Install sfdx-git-delta Plugin
-      # ------------------------------------------------
+      # STEP 3: Install Git Delta Plugin
 
       - name: Install sfdx-git-delta
         run: |
           echo y | sf plugins install sfdx-git-delta
           sf plugins
 
-      # ------------------------------------------------
       # STEP 4: Configure Deployment Environment
-      # ------------------------------------------------
 
       - name: Configure Deployment Environment
-
         env:
           BRANCH_NAME: ${{ github.event_name == 'pull_request' && github.base_ref || github.ref_name }}
 
@@ -108,7 +96,7 @@ jobs:
 
         run: |
 
-          # Select Salesforce org based on target branch
+          # Select Salesforce org based on branch
 
           case "$BRANCH_NAME" in
 
@@ -124,7 +112,7 @@ jobs:
               ENV_NAME="SIT"
               ;;
 
-            uat)
+            uit)
               AUTH_URL="$SF_AUTH_UAT"
               TEST_LEVEL="RunLocalTests"
               ENV_NAME="UAT"
@@ -142,7 +130,7 @@ jobs:
               ;;
           esac
 
-          # Check Salesforce authentication URL
+          # Check authentication URL
 
           if [ -z "$AUTH_URL" ]; then
             echo "ERROR: Salesforce authentication secret is empty."
@@ -150,13 +138,13 @@ jobs:
             exit 1
           fi
 
-          # Store selected environment values for next steps
+          # Save environment variables for next steps
 
           printf 'AUTH_URL=%s\n' "$AUTH_URL" >> "$GITHUB_ENV"
           echo "TEST_LEVEL=$TEST_LEVEL" >> "$GITHUB_ENV"
           echo "ENV_NAME=$ENV_NAME" >> "$GITHUB_ENV"
 
-          # Determine Git comparison commits
+          # Get Git comparison commits
 
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
 
@@ -180,14 +168,12 @@ jobs:
           echo "TO_SHA=$TO_SHA" >> "$GITHUB_ENV"
 
           echo "================================"
-          echo "Environment: $ENV_NAME"
           echo "Branch: $BRANCH_NAME"
+          echo "Environment: $ENV_NAME"
           echo "Test Level: $TEST_LEVEL"
           echo "================================"
 
-      # ------------------------------------------------
-      # STEP 5: Authenticate Salesforce Org
-      # ------------------------------------------------
+      # STEP 5: Authenticate Salesforce
 
       - name: Authenticate Salesforce
         run: |
@@ -204,9 +190,7 @@ jobs:
 
           echo "Salesforce authentication successful."
 
-      # ------------------------------------------------
       # STEP 6: Generate Delta Package
-      # ------------------------------------------------
 
       - name: Generate Delta Package
         run: |
@@ -221,23 +205,17 @@ jobs:
             --source-dir force-app \
             --generate-delta
 
-          echo "================================"
-          echo "DELTA PACKAGE: $ENV_NAME"
-          echo "================================"
+          echo "========== DELTA PACKAGE =========="
 
           cat delta/package/package.xml
 
-          echo "================================"
-          echo "DESTRUCTIVE CHANGES"
-          echo "================================"
+          echo "========== DESTRUCTIVE CHANGES =========="
 
           if [ -f delta/destructiveChanges/destructiveChanges.xml ]; then
             cat delta/destructiveChanges/destructiveChanges.xml
           fi
 
-      # ------------------------------------------------
       # STEP 7: Validate Pull Request
-      # ------------------------------------------------
 
       - name: Validate Pull Request
         if: github.event_name == 'pull_request'
@@ -259,20 +237,18 @@ jobs:
 
           if [ "$HAS_PACKAGE" = false ] && [ "$HAS_DESTRUCTIVE" = false ]; then
             echo "No Salesforce metadata changes found."
-            echo "Skipping validation."
             exit 0
           fi
 
-          # DEV uses NoTestRun for actual deployments.
-          # PR validation will run local tests instead.
-
           VALIDATE_TEST_LEVEL="$TEST_LEVEL"
+
+          # Use local tests for DEV PR validation
 
           if [ "$VALIDATE_TEST_LEVEL" = "NoTestRun" ]; then
             VALIDATE_TEST_LEVEL="RunLocalTests"
           fi
 
-          echo "Validating changes in $ENV_NAME"
+          echo "Validating $ENV_NAME"
           echo "Test Level: $VALIDATE_TEST_LEVEL"
 
           DEPLOY_ARGS=(
@@ -291,11 +267,9 @@ jobs:
 
           sf project deploy start "${DEPLOY_ARGS[@]}"
 
-          echo "Pull Request validation completed."
+          echo "PR validation completed."
 
-      # ------------------------------------------------
-      # STEP 8: Deploy Delta After PR Merge
-      # ------------------------------------------------
+      # STEP 8: Deploy After PR Merge
 
       - name: Deploy Delta to Salesforce
         if: github.event_name == 'push'
@@ -317,7 +291,6 @@ jobs:
 
           if [ "$HAS_PACKAGE" = false ] && [ "$HAS_DESTRUCTIVE" = false ]; then
             echo "No Salesforce metadata changes found."
-            echo "Skipping deployment."
             exit 0
           fi
 
